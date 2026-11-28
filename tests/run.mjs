@@ -143,6 +143,81 @@ test('seeds: only spawn in the centre plaza; a hit drops none, a knockout drops 
   noErrors(errors); await ctx.close();
 });
 
+test('squash: 3 in a row posts a bounty with a notice; squashing the bounty pays +1 and clears it; no UI says knockout', async () => {
+  const { page, errors, ctx } = await open('?autoplay');
+  const r = await page.evaluate(() => {
+    const g = window.__game, $ = id => document.getElementById(id); g.choice = 'rabbit'; g.startMatch(); g.state = 'playing'; g.cb.team = -1;
+    g.updateComeback = () => {}; // keep the comeback bounty out of the way
+    const me = g.player, foes = g.chars.filter(c => c.team !== me.team), dir = { x: 1, y: 0, z: 0 }, out = { ann: [], stamps: [] };
+    const ann = g.hud.announce.bind(g.hud), st = g.hud.stamp.bind(g.hud);
+    g.hud.announce = (t, s, d, k) => { out.ann.push(t); ann(t, s, d, k); }; g.hud.stamp = (t, s) => { out.stamps.push(t + '|' + s); st(t, s); };
+    const squash = (t, src) => { t.ko = false; t.invuln = 0; t.hp = 1; g.damage(t, 50, src, dir, 0, false, src.weapon); };
+    for (let k = 0; k < 3; k++) squash(foes[k % 2], me);
+    out.wanted = me.wanted; out.streak = me.streak; out.tag = (g.hud.updateOverbars(), g.hud.ob.find(o => o.c === me).el.classList.contains('bounty'));
+    const before = g.teamKO[foes[0].team]; foes[0].ko = false; squash(me, foes[0]);
+    out.paid = g.teamKO[foes[0].team] - before; out.after = { wanted: me.wanted, streak: me.streak };
+    const fl = [...document.querySelectorAll('#floaters .fl')].map(e => e.textContent);
+    out.float = fl.includes('SQUASHED!'); out.noKO = !fl.some(t => /K\.O\./.test(t));
+    g.ach.render(); const b = document.body.cloneNode(true); b.querySelectorAll('script').forEach(e => e.remove());
+    const text = b.textContent + ' ' + [...document.querySelectorAll('[aria-label]')].map(e => e.getAttribute('aria-label')).join(' ');
+    out.knock = (text.match(/knock(ed|s)? ?out\w*/gi) || []).join(', ');
+    return out;
+  });
+  check(r.wanted && r.streak === 3 && r.tag, 'three squashes in a row should post a bounty tag: ' + JSON.stringify(r));
+  check(r.ann.some(t => /BOUNTY ON/.test(t)) && r.ann.some(t => /BOUNTY CLAIMED/.test(t)), 'bounty posted and claimed should both be announced: ' + r.ann);
+  check(r.stamps[0] === 'SQUASHED!|' && r.stamps[1] === 'SQUASHED!|STREAK 2', 'the squasher should get a SQUASHED! stamp with the streak: ' + r.stamps);
+  check(r.paid === 2 && !r.after.wanted && r.after.streak === 0, 'squashing the bounty should pay +1 squash and clear it: ' + JSON.stringify(r));
+  check(r.float && r.noKO, 'a squash should float SQUASHED!, never K.O.');
+  check(!r.knock, 'no UI text should still say knocked out / knockout: ' + r.knock);
+  noErrors(errors); await ctx.close();
+});
+
+test('gear: cosmetics unlock one per 10 lifetime squashes, locked ones show a padlock and cannot be worn', async () => {
+  const { page, errors, ctx } = await open();
+  const r = await page.evaluate(() => {
+    const g = window.__game, $ = id => document.getElementById(id), out = {};
+    g.ach.s.total = 9; g.cosmetics.rabbit = 'pants'; g.choice = 'rabbit'; g.showScreen('select'); g.renderCosmetics();
+    const chips = () => [...$('cos-chips').children].map(b => [b.firstChild.textContent, b.classList.contains('locked'), b.classList.contains('sel')]);
+    out.at9 = chips(); out.worn9 = g.wornCos('rabbit'); out.next9 = $('cos-next').textContent;
+    [...$('cos-chips').children][1].click(); out.afterLockedClick = g.cosmetics.rabbit;
+    // the 10th squash unlocks OVERALLS with a toast
+    g.choice = 'rabbit'; g.startMatch(); g.state = 'playing'; g.achOn = true; const foe = g.chars.find(c => c.team !== g.player.team);
+    foe.invuln = 0; foe.hp = 1; g.damage(foe, 50, g.player, { x: 1, y: 0, z: 0 }, 0, false);
+    out.total = g.ach.s.total; out.toast = [...document.querySelectorAll('#toasts .toast')].map(t => t.querySelector('.k').textContent + ':' + t.querySelector('.n').textContent);
+    g.ach.s.total = 20; out.worn20 = g.wornCos('rabbit');
+    return out;
+  });
+  check(r.at9[0][0] === 'NONE' && !r.at9[0][1] && r.at9.slice(1).every(c => c[1]), 'at 9 squashes everything but NONE should be locked: ' + JSON.stringify(r.at9));
+  check(r.worn9 === 'none' && r.at9[0][2], 'a saved but locked pick should be worn as NONE: ' + r.worn9);
+  check(/OVERALLS AT 10 SQUASHES \(9\/10\)/.test(r.next9), 'the picker should say what unlocks next: ' + r.next9);
+  check(r.afterLockedClick === 'pants', 'clicking a locked chip should not change the pick');
+  check(r.total === 10 && r.toast.includes('NEW GEAR UNLOCKED:OVERALLS'), 'the 10th squash should toast OVERALLS: ' + JSON.stringify(r));
+  check(r.worn20 === 'pants', 'at 20 squashes PANTS should be wearable: ' + r.worn20);
+  noErrors(errors); await ctx.close();
+});
+
+test('centre seeds: each batch plays a chime and shows MAGIC SEEDS!; ripe plots show a hovering E (TAP on touch)', async () => {
+  const { page, errors, ctx } = await open('?autoplay');
+  const r = await page.evaluate(() => {
+    const g = window.__game, $ = id => document.getElementById(id), out = { snd: [] }; g.choice = 'rabbit'; g.startMatch(); g.state = 'playing';
+    const play = window.__audio.play.bind(window.__audio); window.__audio.play = n => { out.snd.push(n); play(n); };
+    g.seeds.seeds = []; g.seeds.spawnT = 0.01; g.seeds.update(0.05, 0, true);
+    out.ann = $('announce').classList.contains('on') ? $('announce').querySelector('b').textContent : '';
+    const p = g.arena.plots[0], me = g.player; for (const q of g.arena.plots) q.stage = 0; p.stage = 3;
+    me.pos.set(p.x + 3, 0, p.z); g.hud.updateOverbars(); const el = g.hud.pk[0].el;
+    out.far = [el.classList.contains('on'), el.classList.contains('near'), el.querySelector('.key').textContent];
+    me.pos.set(p.x + 0.5, 0, p.z); g.hud.updateOverbars(); out.near = [el.classList.contains("on"), el.classList.contains("near"), el.querySelector(".nm").textContent];
+    me.pos.set(p.x + 9, 0, p.z); g.hud.updateOverbars(); out.gone = el.classList.contains('on');
+    p.stage = 2; me.pos.set(p.x + 0.5, 0, p.z); g.hud.updateOverbars(); out.unripe = el.classList.contains('on');
+    return out;
+  });
+  check(r.snd.includes('seedspawn') && r.ann === 'MAGIC SEEDS!', 'a centre batch should chime and announce: ' + JSON.stringify(r));
+  check(r.far[0] && !r.far[1] && r.far[2] === 'E', 'a ripe plot nearby should show the E key: ' + r.far);
+  check(r.near[0] && r.near[1] && r.near[2].length > 3, 'in pick-up range the key should light up (weapon name set for the hint): ' + r.near);
+  check(!r.gone && !r.unripe, 'no prompt when far away or when the plot is not ripe');
+  noErrors(errors); await ctx.close();
+});
+
 test('difficulty: new players start on Easy; Easy foes have 20% less health and hit 25% softer; your team and Normal foes are full strength', async () => {
   const { page, errors, ctx } = await open('?autoplay');
   const r = await page.evaluate(() => {
@@ -295,7 +370,7 @@ const PHONES = [[568, 320], [667, 375], [740, 300], [800, 360], [844, 330], [844
 const layoutProblems = page => page.evaluate(() => {
   const shown = e => { if (!e) return false; for (let x = e; x; x = x.parentElement) { const cs = getComputedStyle(x); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; } const q = e.getBoundingClientRect(); return q.width > 0 && q.height > 0; };
   const rect = e => { if (e.id === 'banner') { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); } return e.getBoundingClientRect(); };
-  const ids = ['hud-tl', 'slabel', 'sc0', 'sc1', 'hud-tr', 'hud-bc', 'hint', 'banner', 'tut', 't-roll', 't-hedge', 't-sp', 't-atk', 't-pause', 't-full', 't-emo', 'stick'];
+  const ids = ['hud-tl', 'slabel', 'sc0', 'sc1', 'hud-tr', 'hud-bc', 'hint', 'banner', 'announce', 'tut', 't-roll', 't-hedge', 't-sp', 't-atk', 't-pause', 't-full', 't-emo', 'stick'];
   const els = ids.map(id => document.getElementById(id)).concat([document.querySelector('#toasts>.toast:last-child')]).filter(e => shown(e) && (e.textContent.trim() || e.closest('#touch')));
   const name = e => e.id || 'toast', out = [], W = innerWidth, H = innerHeight;
   const boxes = els.map(e => [name(e), rect(e)]);
@@ -318,7 +393,8 @@ const menuProblems = page => page.evaluate(() => {
 const busyHud = page => page.evaluate(() => {
   const g = window.__game, $ = id => document.getElementById(id);
   $('hint').textContent = 'TAP THE PLOT TO PICK UP POTATO TOSS';
-  g.ach.toast({ name: 'GARDEN LEGEND', desc: '150 lifetime knockouts.' });
+  g.ach.toast({ name: 'GARDEN LEGEND', desc: '150 lifetime squashes.' });
+  g.hud.announce('★ BOUNTY ON GOOSE ★', '3 SQUASHES IN A ROW · SQUASH THEM FOR +1', 9, 'gold');
   g.hud.showBanner(g.tut ? 'TUTORIAL COMPLETE<small>GO EAT YOUR VEGGIES!</small>' : 'GREEN TEAM TAKES ROUND 1<small>MORE SEEDS</small>', 9);
   $('net-ping').classList.remove('hidden'); $('net-ping').textContent = 'PING 80 MS';
   for (const i of ['sc0', 'sc1']) $(i).classList.add('comeback');
